@@ -1,0 +1,40 @@
+# STM32CubeIDE / Eclipse workspace output
+Debug/
+Release/
+.metadata/
+
+# CMake and generated build output
+build/
+cmake-build-*/
+**/build/
+
+# Compiled firmware and intermediate files
+*.o
+*.obj
+*.a
+*.elf
+*.hex
+*.bin
+*.map
+*.list
+*.d
+*.su
+*.cyclo
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Collected datasets
+data/*.csv
+data/*.txt
+
+# Editor and operating-system files
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
