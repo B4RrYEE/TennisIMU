@@ -2,10 +2,12 @@
 
 Training CSV files are written in window mode by default.
 
-Each row is one fixed-size signal window:
+In dual-sensor mode, each row is one fixed-size signal window. The default
+features contain wrist channels, upper-arm channels, and component-wise
+relative channels (`wrist - upper_arm`):
 
 ```text
-ax0,ay0,az0,gx0,gy0,gz0,ax1,ay1,az1,gx1,gy1,gz1,...
+wrist_ax0,...,upper_gz0,rel_ax0,...,rel_gz0,wrist_ax1,...
 ```
 
 There is no header row by default. This is usually the safest format for
@@ -21,6 +23,10 @@ python tools\ble_collect_imu.py --format window --window-size 64 --stride 64 --t
 python tools\ble_collect_imu.py --format window --window-size 64 --stride 64 --target-lines 100 --duration 0 --output data\idle_train.csv
 python tools\ble_collect_imu.py --format window --window-size 64 --stride 64 --target-lines 50 --duration 0 --output data\forehand_test.csv
 ```
+
+Use `--features sensors` to export only the two physical sensors, or
+`--features relative` to export only the six relative channels. Use
+`--sensor-mode single` only with the old one-sensor firmware.
 
 Space-separated NanoEdge example:
 

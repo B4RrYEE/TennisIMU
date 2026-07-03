@@ -10,6 +10,9 @@
 #define TENNIS_BLE_NOTIFY_UUID  "0000fe42-8e22-4541-9d4c-21edae82ed19"
 #define TENNIS_BLE_IMU_PACKET_SIZE 20U
 
+#define TENNIS_BLE_FLAG_VALID           0x0001U
+#define TENNIS_BLE_FLAG_SENSOR_UPPER_ARM 0x0002U
+
 typedef __PACKED_STRUCT
 {
   uint32_t timestamp_ms;

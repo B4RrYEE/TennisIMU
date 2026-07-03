@@ -7,6 +7,18 @@
 #define LSM9DS1_WHO_AM_I_AG_OK 0x68U
 #define LSM9DS1_WHO_AM_I_M_OK  0x3DU
 
+#define LSM9DS1_AG_ADDR_LOW  0x6AU
+#define LSM9DS1_AG_ADDR_HIGH 0x6BU
+#define LSM9DS1_M_ADDR_LOW   0x1CU
+#define LSM9DS1_M_ADDR_HIGH  0x1EU
+
+typedef struct
+{
+  I2C_HandleTypeDef *hi2c;
+  uint16_t ag_addr;
+  uint16_t m_addr;
+} LSM9DS1_Device_t;
+
 typedef struct
 {
   uint32_t timestamp_ms;
@@ -32,8 +44,18 @@ typedef struct
   int32_t mz_uG;
 } LSM9DS1_Frame_t;
 
-HAL_StatusTypeDef LSM9DS1_ReadWhoAmI(I2C_HandleTypeDef *hi2c, uint8_t *ag_id, uint8_t *m_id);
-HAL_StatusTypeDef LSM9DS1_Init(I2C_HandleTypeDef *hi2c);
-HAL_StatusTypeDef LSM9DS1_ReadFrame(I2C_HandleTypeDef *hi2c, LSM9DS1_Frame_t *frame);
+void LSM9DS1_Attach(LSM9DS1_Device_t *device,
+                    I2C_HandleTypeDef *hi2c,
+                    uint8_t ag_addr,
+                    uint8_t m_addr);
+HAL_StatusTypeDef LSM9DS1_ReadWhoAmI(const LSM9DS1_Device_t *device,
+                                    uint8_t *ag_id,
+                                    uint8_t *m_id);
+HAL_StatusTypeDef LSM9DS1_ReadRawWhoAmI(const LSM9DS1_Device_t *device,
+                                       uint8_t *ag_id,
+                                       uint8_t *m_id);
+HAL_StatusTypeDef LSM9DS1_Init(const LSM9DS1_Device_t *device);
+HAL_StatusTypeDef LSM9DS1_ReadFrame(const LSM9DS1_Device_t *device,
+                                   LSM9DS1_Frame_t *frame);
 
 #endif

@@ -1,10 +1,5 @@
 #include "lsm9ds1.h"
 
-#define LSM9DS1_AG_ADDR_0 (0x6AU << 1)
-#define LSM9DS1_AG_ADDR_1 (0x6BU << 1)
-#define LSM9DS1_M_ADDR_0  (0x1CU << 1)
-#define LSM9DS1_M_ADDR_1  (0x1EU << 1)
-
 #define WHO_AM_I      0x0FU
 #define CTRL_REG1_G   0x10U
 #define CTRL_REG4     0x1EU
@@ -21,9 +16,6 @@
 #define OUT_X_L_M     0x28U
 
 #define I2C_TIMEOUT_MS 100U
-
-static uint16_t ag_addr = LSM9DS1_AG_ADDR_1;
-static uint16_t m_addr = LSM9DS1_M_ADDR_1;
 
 static HAL_StatusTypeDef write_reg(I2C_HandleTypeDef *hi2c, uint16_t dev, uint8_t reg, uint8_t value)
 {
@@ -45,120 +37,140 @@ static int16_t le_i16(const uint8_t *p)
   return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-static HAL_StatusTypeDef detect_addr(I2C_HandleTypeDef *hi2c,
-                                     const uint16_t *candidates,
-                                     uint32_t candidate_count,
-                                     uint8_t expected_id,
-                                     uint16_t *selected_addr,
-                                     uint8_t *read_id)
+void LSM9DS1_Attach(LSM9DS1_Device_t *device,
+                    I2C_HandleTypeDef *hi2c,
+                    uint8_t ag_addr,
+                    uint8_t m_addr)
 {
-  uint32_t idx;
-
-  for (idx = 0U; idx < candidate_count; idx++)
+  if (device != NULL)
   {
-    uint8_t id = 0U;
-
-    if ((read_reg(hi2c, candidates[idx], WHO_AM_I, &id) == HAL_OK) && (id == expected_id))
-    {
-      *selected_addr = candidates[idx];
-      *read_id = id;
-      return HAL_OK;
-    }
+    device->hi2c = hi2c;
+    device->ag_addr = (uint16_t)ag_addr << 1;
+    device->m_addr = (uint16_t)m_addr << 1;
   }
-
-  return HAL_ERROR;
 }
 
-HAL_StatusTypeDef LSM9DS1_ReadWhoAmI(I2C_HandleTypeDef *hi2c, uint8_t *ag_id, uint8_t *m_id)
+HAL_StatusTypeDef LSM9DS1_ReadWhoAmI(const LSM9DS1_Device_t *device,
+                                    uint8_t *ag_id,
+                                    uint8_t *m_id)
 {
-  static const uint16_t ag_candidates[] = {LSM9DS1_AG_ADDR_1, LSM9DS1_AG_ADDR_0};
-  static const uint16_t m_candidates[] = {LSM9DS1_M_ADDR_1, LSM9DS1_M_ADDR_0};
-
-  if (detect_addr(hi2c, ag_candidates, 2U, LSM9DS1_WHO_AM_I_AG_OK, &ag_addr, ag_id) != HAL_OK)
+  if (LSM9DS1_ReadRawWhoAmI(device, ag_id, m_id) != HAL_OK)
   {
     return HAL_ERROR;
   }
 
-  return detect_addr(hi2c, m_candidates, 2U, LSM9DS1_WHO_AM_I_M_OK, &m_addr, m_id);
+  if ((*ag_id != LSM9DS1_WHO_AM_I_AG_OK) || (*m_id != LSM9DS1_WHO_AM_I_M_OK))
+  {
+    return HAL_ERROR;
+  }
+
+  return HAL_OK;
 }
 
-HAL_StatusTypeDef LSM9DS1_Init(I2C_HandleTypeDef *hi2c)
+HAL_StatusTypeDef LSM9DS1_ReadRawWhoAmI(const LSM9DS1_Device_t *device,
+                                       uint8_t *ag_id,
+                                       uint8_t *m_id)
+{
+  if ((device == NULL) || (device->hi2c == NULL) || (ag_id == NULL) || (m_id == NULL))
+  {
+    return HAL_ERROR;
+  }
+
+  if (read_reg(device->hi2c, device->ag_addr, WHO_AM_I, ag_id) != HAL_OK)
+  {
+    return HAL_ERROR;
+  }
+  if (read_reg(device->hi2c, device->m_addr, WHO_AM_I, m_id) != HAL_OK)
+  {
+    return HAL_ERROR;
+  }
+
+  return HAL_OK;
+}
+
+HAL_StatusTypeDef LSM9DS1_Init(const LSM9DS1_Device_t *device)
 {
   uint8_t ag_id = 0U;
   uint8_t m_id = 0U;
   HAL_StatusTypeDef status;
 
-  status = LSM9DS1_ReadWhoAmI(hi2c, &ag_id, &m_id);
+  status = LSM9DS1_ReadWhoAmI(device, &ag_id, &m_id);
   if (status != HAL_OK)
   {
     return status;
   }
 
-  status = write_reg(hi2c, ag_addr, CTRL_REG8, 0x05U);
+  status = write_reg(device->hi2c, device->ag_addr, CTRL_REG8, 0x05U);
   if (status != HAL_OK)
   {
     return status;
   }
   HAL_Delay(20U);
 
-  status = write_reg(hi2c, ag_addr, CTRL_REG8, 0x44U);
+  status = write_reg(device->hi2c, device->ag_addr, CTRL_REG8, 0x44U);
   if (status != HAL_OK)
   {
     return status;
   }
 
   /* Gyroscope: 119 Hz, +/-245 dps, X/Y/Z enabled. */
-  status = write_reg(hi2c, ag_addr, CTRL_REG1_G, 0x60U);
+  status = write_reg(device->hi2c, device->ag_addr, CTRL_REG1_G, 0x60U);
   if (status != HAL_OK)
   {
     return status;
   }
-  status = write_reg(hi2c, ag_addr, CTRL_REG4, 0x38U);
+  status = write_reg(device->hi2c, device->ag_addr, CTRL_REG4, 0x38U);
   if (status != HAL_OK)
   {
     return status;
   }
 
   /* Accelerometer: 119 Hz, +/-2 g, X/Y/Z enabled. */
-  status = write_reg(hi2c, ag_addr, CTRL_REG5_XL, 0x38U);
+  status = write_reg(device->hi2c, device->ag_addr, CTRL_REG5_XL, 0x38U);
   if (status != HAL_OK)
   {
     return status;
   }
-  status = write_reg(hi2c, ag_addr, CTRL_REG6_XL, 0x60U);
+  status = write_reg(device->hi2c, device->ag_addr, CTRL_REG6_XL, 0x60U);
   if (status != HAL_OK)
   {
     return status;
   }
 
   /* Magnetometer: 80 Hz, +/-4 gauss, continuous conversion. */
-  status = write_reg(hi2c, m_addr, CTRL_REG1_M, 0x1CU);
+  status = write_reg(device->hi2c, device->m_addr, CTRL_REG1_M, 0x1CU);
   if (status != HAL_OK)
   {
     return status;
   }
-  status = write_reg(hi2c, m_addr, CTRL_REG2_M, 0x00U);
+  status = write_reg(device->hi2c, device->m_addr, CTRL_REG2_M, 0x00U);
   if (status != HAL_OK)
   {
     return status;
   }
-  status = write_reg(hi2c, m_addr, CTRL_REG3_M, 0x00U);
+  status = write_reg(device->hi2c, device->m_addr, CTRL_REG3_M, 0x00U);
   if (status != HAL_OK)
   {
     return status;
   }
 
-  return write_reg(hi2c, m_addr, CTRL_REG4_M, 0x0CU);
+  return write_reg(device->hi2c, device->m_addr, CTRL_REG4_M, 0x0CU);
 }
 
-HAL_StatusTypeDef LSM9DS1_ReadFrame(I2C_HandleTypeDef *hi2c, LSM9DS1_Frame_t *frame)
+HAL_StatusTypeDef LSM9DS1_ReadFrame(const LSM9DS1_Device_t *device,
+                                   LSM9DS1_Frame_t *frame)
 {
   uint8_t buf[6];
   HAL_StatusTypeDef status;
 
+  if ((device == NULL) || (device->hi2c == NULL) || (frame == NULL))
+  {
+    return HAL_ERROR;
+  }
+
   frame->timestamp_ms = HAL_GetTick();
 
-  status = read_regs(hi2c, ag_addr, OUT_X_L_XL, buf, 6U);
+  status = read_regs(device->hi2c, device->ag_addr, OUT_X_L_XL, buf, 6U);
   if (status != HAL_OK)
   {
     return status;
@@ -167,7 +179,7 @@ HAL_StatusTypeDef LSM9DS1_ReadFrame(I2C_HandleTypeDef *hi2c, LSM9DS1_Frame_t *fr
   frame->ay_raw = le_i16(&buf[2]);
   frame->az_raw = le_i16(&buf[4]);
 
-  status = read_regs(hi2c, ag_addr, OUT_X_L_G, buf, 6U);
+  status = read_regs(device->hi2c, device->ag_addr, OUT_X_L_G, buf, 6U);
   if (status != HAL_OK)
   {
     return status;
@@ -176,7 +188,7 @@ HAL_StatusTypeDef LSM9DS1_ReadFrame(I2C_HandleTypeDef *hi2c, LSM9DS1_Frame_t *fr
   frame->gy_raw = le_i16(&buf[2]);
   frame->gz_raw = le_i16(&buf[4]);
 
-  status = read_regs(hi2c, m_addr, OUT_X_L_M, buf, 6U);
+  status = read_regs(device->hi2c, device->m_addr, OUT_X_L_M, buf, 6U);
   if (status != HAL_OK)
   {
     return status;

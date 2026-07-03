@@ -3,6 +3,7 @@ import asyncio
 import csv
 import struct
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 try:
@@ -15,7 +16,9 @@ DEVICE_NAME = "TennisIMU"
 SERVICE_UUID = "0000fe40-cc7a-482a-984a-7f2ed5b3e58f"
 NOTIFY_UUID = "0000fe42-8e22-4541-9d4c-21edae82ed19"
 PACKET = struct.Struct("<IHhhhhhhH")
-RAW_HEADER = [
+FLAG_SENSOR_UPPER_ARM = 0x0002
+PAIR_CACHE_LIMIT = 32
+SINGLE_RAW_HEADER = [
     "pc_time_s",
     "t_ms",
     "seq",
@@ -27,7 +30,7 @@ RAW_HEADER = [
     "gz_dps",
     "flags",
 ]
-AXES = {
+AXIS_FIELDS = {
     "accel": ("ax_mg", "ay_mg", "az_mg"),
     "gyro": ("gx_dps", "gy_dps", "gz_dps"),
     "all": ("ax_mg", "ay_mg", "az_mg", "gx_dps", "gy_dps", "gz_dps"),
@@ -99,6 +102,44 @@ def packet_to_sample(data: bytearray):
     }
 
 
+def dual_fields(axes: str, features: str):
+    axes_fields = AXIS_FIELDS[axes]
+    fields = []
+    if features in ("sensors", "both"):
+        fields.extend(f"wrist_{field}" for field in axes_fields)
+        fields.extend(f"upper_{field}" for field in axes_fields)
+    if features in ("relative", "both"):
+        fields.extend(f"rel_{field}" for field in axes_fields)
+    return tuple(fields)
+
+
+def pair_to_sample(wrist, upper):
+    sample = {
+        "t_ms": wrist["t_ms"],
+        "seq": wrist["seq"],
+        "wrist_flags": wrist["flags"],
+        "upper_flags": upper["flags"],
+    }
+    for field in AXIS_FIELDS["all"]:
+        wrist_value = wrist[field]
+        upper_value = upper[field]
+        sample[f"wrist_{field}"] = wrist_value
+        sample[f"upper_{field}"] = upper_value
+        sample[f"rel_{field}"] = wrist_value - upper_value
+    return sample
+
+
+def dual_raw_header():
+    return [
+        "pc_time_s",
+        "t_ms",
+        "seq",
+        *dual_fields("all", "both"),
+        "wrist_flags",
+        "upper_flags",
+    ]
+
+
 def make_window_header(window_size: int, fields, label_column: bool):
     header = []
     if label_column:
@@ -132,10 +173,15 @@ async def collect(args):
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     sample_count = 0
+    packet_count = 0
     row_count = 0
     started = time.time()
-    fields = AXES[args.axes]
+    if args.sensor_mode == "dual":
+        fields = dual_fields(args.axes, args.features)
+    else:
+        fields = AXIS_FIELDS[args.axes]
     window = []
+    pending_pairs = OrderedDict()
     stride = args.stride or args.window_size
 
     delimiter = {
@@ -148,28 +194,48 @@ async def collect(args):
         writer = csv.writer(f, delimiter=delimiter)
 
         if args.format == "raw":
-            writer.writerow(RAW_HEADER)
-            print("CSV mode: raw samples, one notification per row")
+            if args.sensor_mode == "dual":
+                writer.writerow(dual_raw_header())
+                print("CSV mode: paired dual-IMU raw samples")
+            else:
+                writer.writerow(SINGLE_RAW_HEADER)
+                print("CSV mode: raw samples, one notification per row")
         else:
             if args.header:
                 writer.writerow(make_window_header(args.window_size, fields, args.label_column))
             print(
                 "CSV mode: window rows, "
                 f"window_size={args.window_size}, stride={stride}, "
-                f"axes={args.axes}, delimiter={args.delimiter}"
+                f"sensor_mode={args.sensor_mode}, axes={args.axes}, "
+                f"features={args.features}, delimiter={args.delimiter}"
             )
 
-        def on_notify(_, data: bytearray):
+        def record_sample(sample):
             nonlocal sample_count, row_count
-            if len(data) != PACKET.size:
-                print(f"Unexpected packet length: {len(data)}")
-                return
-
-            sample = packet_to_sample(data)
             sample_count += 1
 
             if args.format == "raw":
-                writer.writerow((time.time(),) + PACKET.unpack(data))
+                if args.sensor_mode == "dual":
+                    writer.writerow(
+                        [
+                            time.time(),
+                            sample["t_ms"],
+                            sample["seq"],
+                            *(sample[field] for field in dual_fields("all", "both")),
+                            sample["wrist_flags"],
+                            sample["upper_flags"],
+                        ]
+                    )
+                else:
+                    writer.writerow(
+                        [
+                            time.time(),
+                            sample["t_ms"],
+                            sample["seq"],
+                            *(sample[field] for field in AXIS_FIELDS["all"]),
+                            sample["flags"],
+                        ]
+                    )
                 row_count += 1
             else:
                 window.append(sample)
@@ -186,13 +252,51 @@ async def collect(args):
                     del window[:stride]
 
             if sample_count % 50 == 0:
-                print(
-                    f"samples={sample_count:6d} rows={row_count:4d} "
-                    f"seq={sample['seq']:5d} "
-                    f"a=({sample['ax_mg']:5d},{sample['ay_mg']:5d},{sample['az_mg']:5d})mg "
-                    f"g=({sample['gx_dps']:4d},{sample['gy_dps']:4d},{sample['gz_dps']:4d})dps "
-                    f"flags=0x{sample['flags']:04X}"
-                )
+                if args.sensor_mode == "dual":
+                    print(
+                        f"pairs={sample_count:6d} rows={row_count:4d} "
+                        f"seq={sample['seq']:5d} "
+                        f"wrist_a=({sample['wrist_ax_mg']:5d},"
+                        f"{sample['wrist_ay_mg']:5d},{sample['wrist_az_mg']:5d})mg "
+                        f"upper_a=({sample['upper_ax_mg']:5d},"
+                        f"{sample['upper_ay_mg']:5d},{sample['upper_az_mg']:5d})mg"
+                    )
+                else:
+                    print(
+                        f"samples={sample_count:6d} rows={row_count:4d} "
+                        f"seq={sample['seq']:5d} "
+                        f"a=({sample['ax_mg']:5d},{sample['ay_mg']:5d},"
+                        f"{sample['az_mg']:5d})mg "
+                        f"g=({sample['gx_dps']:4d},{sample['gy_dps']:4d},"
+                        f"{sample['gz_dps']:4d})dps "
+                        f"flags=0x{sample['flags']:04X}"
+                    )
+
+        def on_notify(_, data: bytearray):
+            nonlocal packet_count
+            if len(data) != PACKET.size:
+                print(f"Unexpected packet length: {len(data)}")
+                return
+
+            packet_count += 1
+            packet = packet_to_sample(data)
+
+            if args.sensor_mode == "single":
+                record_sample(packet)
+                return
+
+            sequence = packet["seq"]
+            location = "upper" if packet["flags"] & FLAG_SENSOR_UPPER_ARM else "wrist"
+            pair = pending_pairs.setdefault(sequence, {})
+            pair[location] = packet
+
+            if "wrist" in pair and "upper" in pair:
+                record_sample(pair_to_sample(pair["wrist"], pair["upper"]))
+                del pending_pairs[sequence]
+
+            while len(pending_pairs) > PAIR_CACHE_LIMIT:
+                dropped_sequence, _ = pending_pairs.popitem(last=False)
+                print(f"Dropped incomplete IMU pair seq={dropped_sequence}")
 
         async with BleakClient(device) as client:
             print(f"Connected: {device.address}")
@@ -208,7 +312,13 @@ async def collect(args):
             finally:
                 await client.stop_notify(args.uuid)
 
-    print(f"Saved {row_count} CSV rows from {sample_count} samples to {out_path}")
+    if args.sensor_mode == "dual":
+        print(
+            f"Saved {row_count} CSV rows from {sample_count} paired samples "
+            f"({packet_count} BLE packets) to {out_path}"
+        )
+    else:
+        print(f"Saved {row_count} CSV rows from {sample_count} samples to {out_path}")
 
 
 def main():
@@ -221,6 +331,12 @@ def main():
     parser.add_argument("--scan-timeout", type=float, default=10.0, help="BLE scan timeout in seconds")
     parser.add_argument("--format", choices=("window", "raw"), default="window", help="CSV layout")
     parser.add_argument(
+        "--sensor-mode",
+        choices=("dual", "single"),
+        default="dual",
+        help="Pair wrist/upper-arm packets, or accept legacy single-IMU packets",
+    )
+    parser.add_argument(
         "--delimiter",
         choices=("comma", "space", "semicolon"),
         default="comma",
@@ -228,7 +344,13 @@ def main():
     )
     parser.add_argument("--window-size", type=int, default=64, help="Samples per training row")
     parser.add_argument("--stride", type=int, help="Samples to advance after each row; default equals window size")
-    parser.add_argument("--axes", choices=tuple(AXES), default="all", help="Sensor axes to export")
+    parser.add_argument("--axes", choices=tuple(AXIS_FIELDS), default="all", help="Sensor axes to export")
+    parser.add_argument(
+        "--features",
+        choices=("sensors", "relative", "both"),
+        default="both",
+        help="Dual mode features: physical sensors, wrist-minus-upper relative channels, or both",
+    )
     parser.add_argument("--target-lines", type=int, help="Stop after this many CSV rows")
     parser.add_argument("--header", action="store_true", help="Write a header row in window mode")
     parser.add_argument("--label", default="", help="Optional label text for each window row")
